@@ -28,6 +28,7 @@ fn main() {
 
 ## Functionality
 
+* `check_authorization_csv` takes the authorizations as one comma-separated string. An entry that begins with `"` is a quoted access token, written as in an expression, so it can hold a comma: `label1,"a,b"` holds the tokens `label1` and `a,b`. Any other entry is taken as it is, and empty entries are skipped. A list that doesn't parse, such as `"a,b` with no closing quote, is an error (`ParserError::InvalidAuthorizations`).
 * Using `caching::check_authorization_csv` (enabled by the default `caching` feature) will memoize/cache the result based on the input (expression, comma-separated authorizations) pair.
 * Possibility to return parsed expression as an expression tree; either as a serde JSON Value-based tree, or a JSON string representation.
 

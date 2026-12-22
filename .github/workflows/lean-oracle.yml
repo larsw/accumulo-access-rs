@@ -47,8 +47,9 @@ jobs:
     - name: Every string of up to 7 characters
       run: $DIFFTEST exhaustive 7
 
-    - name: Every string of up to 6 characters, with control characters
-      run: $DIFFTEST exhaustive 6 "$(printf 'A"\\&()\t\177')"
+    # The comma makes tokens that check_authorization_csv only reads correctly when quoted.
+    - name: Every string of up to 6 characters, with control characters and commas
+      run: $DIFFTEST exhaustive 6 "$(printf 'A"\\&()\t\177,')"
 
     # A new seed on every run; failures print the inputs, so they can be reproduced.
     - name: Random expressions

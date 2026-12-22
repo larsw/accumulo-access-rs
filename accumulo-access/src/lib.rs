@@ -76,21 +76,45 @@ pub fn check_authorization(expression: &str, tokens: &[String]) -> Result<bool, 
     Ok(result)
 }
 
-// Prepares a function that can be used to check if the given set of access tokens authorizes access to the resource which protection is described by the given expression.
+/// Prepares a function that checks expressions against a comma-separated list of access tokens.
+///
+/// The list is read once, here. An entry whose first character is `"` is a quoted access token,
+/// as in an expression: `"a,b"` is the single token `a,b`, and `\"` and `\\` are its only
+/// escapes. Any other entry is taken as it is, up to the next comma, and an empty entry is
+/// skipped. So `label1,"a,b",label 2` holds the tokens `label1`, `a,b` and `label 2`.
+///
+/// The returned function fails with `ParserError::InvalidAuthorizations` if the list does not
+/// parse, for example `"a,b` (no closing quote) or `"a"b` (something other than a comma after the
+/// closing quote), and with another `ParserError` if the expression does not parse.
 pub fn prepare_authorization_csv(tokens: String) -> impl Fn(String) -> Result<bool, ParserError> {
-    // An empty field (from "", "A," or "A,,B") is not an access token.
-    let authorized_labels: HashSet<String> = tokens
-        .split(',')
-        .filter(|token| !token.is_empty())
-        .map(String::from)
-        .collect();
+    let authorized_labels: Result<HashSet<String>, ParserError> =
+        lexer::parse_access_token_list(&tokens)
+            .map(|tokens| tokens.into_iter().collect())
+            .map_err(ParserError::InvalidAuthorizations);
     move |expression| {
+        let authorized_labels = authorized_labels.as_ref().map_err(Clone::clone)?;
         let auth_expr = Parser::new(Lexer::new(&expression)).parse()?;
-        Ok(auth_expr.evaluate(&authorized_labels))
+        Ok(auth_expr.evaluate(authorized_labels))
     }
 }
 
-/// Checks if the given set of access tokens authorizes access to the resource which protection is described by the given expression.
+/// Checks if the given comma-separated list of access tokens authorizes access to the resource
+/// which protection is described by the given expression.
+///
+/// The list is read as described for [`prepare_authorization_csv`].
+///
+/// # Examples
+/// ```
+/// use accumulo_access::check_authorization_csv;
+///
+/// // A token that holds a comma is quoted, as in the expression.
+/// let granted = check_authorization_csv(r#"label1&"a,b""#.to_string(), r#"label1,"a,b""#.to_string());
+/// assert_eq!(granted, Ok(true));
+///
+/// // Unquoted, the comma splits the entry into the tokens `a` and `b`.
+/// let granted = check_authorization_csv(r#""a,b""#.to_string(), "a,b".to_string());
+/// assert_eq!(granted, Ok(false));
+/// ```
 pub fn check_authorization_csv(expression: String, tokens: String) -> Result<bool, ParserError> {
     prepare_authorization_csv(tokens)(expression)
 }
@@ -210,5 +234,99 @@ mod tests {
         let expr = "A|B";
         let tokens = "B,C".to_string();
         assert_eq!(check_authorization_csv(expr.to_string(), tokens), Ok(true));
+    }
+
+    #[rstest]
+    #[case(r#""a b""#, "a b", true)]
+    #[case(r#""a b""#, r#""a b""#, true)]
+    #[case(r#""a,b""#, "a,b", false)] // Unquoted, the entry is split into `a` and `b`.
+    #[case(r#""a,b""#, r#""a,b""#, true)]
+    #[case(r#"a&b"#, r#""a,b""#, false)]
+    #[case(r#"a&b"#, "a,b", true)]
+    #[case(r#"label1&"a,b"&label2"#, r#"label1,"a,b",label2"#, true)]
+    #[case(r#""a,b""#, r#",,"a,b",,"#, true)] // Empty entries are skipped.
+    #[case(r#"label1"#, r#""label1""#, true)]
+    #[case(r#""a\"b""#, r#""a\"b""#, true)]
+    #[case(r#""a\\b""#, r#""a\\b""#, true)]
+    #[case(r#""a\\b""#, r#"a\b"#, true)]
+    #[case(r#""a\"b""#, r#"a"b"#, true)] // Only an entry that begins with `"` is quoted.
+    #[case(r#""a\"b,c\"""#, r#"a"b,c""#, false)]
+    #[case("\"tab\there\"", "\"tab\there\"", true)]
+    #[case(r#""标签,A""#, r#""标签,A""#, true)]
+    fn test_check_authorization_csv_with_quoted_tokens(
+        #[case] expr: &str,
+        #[case] tokens: &str,
+        #[case] expected: bool,
+    ) {
+        assert_eq!(
+            check_authorization_csv(expr.to_string(), tokens.to_string()),
+            Ok(expected),
+            "{expr} with {tokens}"
+        );
+    }
+
+    #[rstest]
+    #[case(r#"""#, lexer::LexerError::UnterminatedQuotedAccessToken(1))]
+    #[case(r#""a,b"#, lexer::LexerError::UnterminatedQuotedAccessToken(1))]
+    #[case(r#"label1,"a\"#, lexer::LexerError::UnterminatedQuotedAccessToken(8))]
+    #[case(r#""a"b"#, lexer::LexerError::UnexpectedCharacter('b', 4))]
+    #[case(r#""a" ,b"#, lexer::LexerError::UnexpectedCharacter(' ', 4))]
+    #[case(r#""""#, lexer::LexerError::UnexpectedCharacter('"', 2))]
+    #[case(r#"a,"","#, lexer::LexerError::UnexpectedCharacter('"', 4))]
+    #[case(r#""a\qb""#, lexer::LexerError::UnexpectedCharacter('q', 4))]
+    fn test_check_authorization_csv_with_invalid_tokens(
+        #[case] tokens: &str,
+        #[case] expected: lexer::LexerError,
+    ) {
+        assert_eq!(
+            check_authorization_csv("label1".to_string(), tokens.to_string()),
+            Err(ParserError::InvalidAuthorizations(expected)),
+            "{tokens}"
+        );
+    }
+
+    #[test]
+    fn test_invalid_tokens_are_reported_before_an_invalid_expression() {
+        assert_eq!(
+            check_authorization_csv("label1&".to_string(), r#""a"#.to_string()),
+            Err(ParserError::InvalidAuthorizations(
+                lexer::LexerError::UnterminatedQuotedAccessToken(1)
+            ))
+        );
+        assert_eq!(
+            check_authorization_csv("label1&".to_string(), "label1".to_string()),
+            Err(ParserError::UnexpectedEndOfExpression)
+        );
+    }
+
+    #[test]
+    fn test_invalid_authorizations_display() {
+        let error = check_authorization_csv("label1".to_string(), r#""a"#.to_string());
+        assert_eq!(
+            error.unwrap_err().to_string(),
+            "Invalid authorizations: Unterminated quoted access token starting at position 1"
+        );
+    }
+
+    #[cfg(feature = "caching")]
+    #[test]
+    fn test_caching_check_authorization_csv_with_quoted_tokens() {
+        assert_eq!(
+            caching::check_authorization_csv(r#""a,b""#.to_string(), r#""a,b""#.to_string()),
+            Ok(true)
+        );
+        assert_eq!(
+            caching::check_authorization_csv(r#""a,b""#.to_string(), "a,b".to_string()),
+            Ok(false)
+        );
+        // Errors are not cached, so a repeated call fails again.
+        for _ in 0..2 {
+            assert_eq!(
+                caching::check_authorization_csv("label1".to_string(), r#""a,b"#.to_string()),
+                Err(ParserError::InvalidAuthorizations(
+                    lexer::LexerError::UnterminatedQuotedAccessToken(1)
+                ))
+            );
+        }
     }
 }
