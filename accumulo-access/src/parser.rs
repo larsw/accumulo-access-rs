@@ -21,6 +21,9 @@ pub enum ParserError {
     MixingOperators,
     /// The parser encountered a lexer error.
     LexerError(crate::lexer::LexerError),
+    /// The comma-separated list of authorizations given to `check_authorization_csv` does not
+    /// parse. Positions count the characters of the list.
+    InvalidAuthorizations(crate::lexer::LexerError),
 }
 
 impl std::fmt::Display for ParserError {
@@ -32,6 +35,7 @@ impl std::fmt::Display for ParserError {
             ParserError::UnexpectedEndOfExpression => write!(f, "Unexpected end of expression"),
             ParserError::MixingOperators => write!(f, "Mixing operators"),
             ParserError::LexerError(e) => write!(f, "{}", e),
+            ParserError::InvalidAuthorizations(e) => write!(f, "Invalid authorizations: {}", e),
         }
     }
 }

@@ -369,7 +369,6 @@ fn compare(report: &mut Report, s: &str, spec: &Answer, shown: &Answer) {
 }
 
 fn check_evaluation(report: &mut Report, s: &str, tokens: &[String], table: &[bool]) {
-    let csv_safe = tokens.iter().all(|t| !t.contains(','));
     for (mask, &expected) in table.iter().enumerate() {
         let auths: Vec<String> = tokens
             .iter()
@@ -386,10 +385,13 @@ fn check_evaluation(report: &mut Report, s: &str, tokens: &[String], table: &[bo
             );
             return;
         }
-        if !csv_safe {
-            continue;
-        }
-        let csv = auths.join(",");
+        // Written as the crate writes a token in an expression: quoted when it cannot appear
+        // unquoted, which covers every token that holds a comma or begins with `"`.
+        let csv = auths
+            .iter()
+            .map(|t| AuthorizationExpression::AccessToken(t.clone()).to_string())
+            .collect::<Vec<_>>()
+            .join(",");
         let got = check_authorization_csv(s.to_string(), csv.clone());
         if got != Ok(expected) {
             report.fail(

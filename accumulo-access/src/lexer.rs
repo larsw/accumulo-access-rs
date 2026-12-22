@@ -142,6 +142,11 @@ impl Lexer<'_> {
     ///
     /// So every character other than `"` and `\`, control characters included, stands for itself.
     fn handle_quoted_access_token(&mut self) -> Result<Token, LexerError> {
+        self.read_quoted_access_token().map(Token::AccessToken)
+    }
+
+    /// Reads the value of a quoted access token, whose opening quote has already been read.
+    fn read_quoted_access_token(&mut self) -> Result<String, LexerError> {
         let start = self.position;
         let mut value = String::new();
         while let Some(c) = self.read_char() {
@@ -157,7 +162,7 @@ impl Lexer<'_> {
                 '"' if value.is_empty() => {
                     return Err(LexerError::UnexpectedCharacter(c, self.position))
                 }
-                '"' => return Ok(Token::AccessToken(value)),
+                '"' => return Ok(value),
                 _ => value.push(c),
             }
         }
@@ -176,6 +181,47 @@ impl Lexer<'_> {
             }
         }
         Ok(Token::AccessToken(value))
+    }
+}
+
+/// Reads a comma-separated list of access tokens, such as `label1,"a,b",label2`.
+///
+/// An entry whose first character is `"` is a quoted access token, read as in an expression: it
+/// is unquoted, `\"` and `\\` are its only escapes, and a comma inside the quotes does not end
+/// it. The closing quote must be followed by a comma or by the end of the list.
+///
+/// Any other entry is taken as it is, up to the next comma. An empty entry, as in an empty list,
+/// `a,` or `a,,b`, is not an access token and is skipped. A quoted entry must not be empty: `""`
+/// is an error, as in an expression.
+///
+/// Positions in errors count the characters of the list, from 1.
+pub(crate) fn parse_access_token_list(input: &str) -> Result<Vec<String>, LexerError> {
+    let mut lexer = Lexer::new(input);
+    let mut tokens = Vec::new();
+    loop {
+        if lexer.peek_char() == Some(&'"') {
+            lexer.read_char();
+            tokens.push(lexer.read_quoted_access_token()?);
+            match lexer.read_char() {
+                Some(',') => continue,
+                Some(c) => return Err(LexerError::UnexpectedCharacter(c, lexer.position)),
+                None => return Ok(tokens),
+            }
+        }
+        let mut token = String::new();
+        let at_end = loop {
+            match lexer.read_char() {
+                Some(',') => break false,
+                Some(c) => token.push(c),
+                None => break true,
+            }
+        };
+        if !token.is_empty() {
+            tokens.push(token);
+        }
+        if at_end {
+            return Ok(tokens);
+        }
     }
 }
 
@@ -322,6 +368,51 @@ mod tests {
                 "{}",
                 input
             );
+        }
+    }
+
+    #[test]
+    fn test_parse_access_token_list() {
+        let cases: &[(&str, &[&str])] = &[
+            ("", &[]),
+            (",,", &[]),
+            ("a", &["a"]),
+            ("a,b", &["a", "b"]),
+            ("a,,b,", &["a", "b"]),
+            (" a , b ", &[" a ", " b "]),
+            ("label 🕺", &["label 🕺"]),
+            (r#""a,b""#, &["a,b"]),
+            (r#"x,"a,b",y"#, &["x", "a,b", "y"]),
+            (r#""a,b","c""#, &["a,b", "c"]),
+            (r#""a,b","#, &["a,b"]),
+            (r#""a\"b","c\\d""#, &[r#"a"b"#, r"c\d"]),
+            (r#""a b""#, &["a b"]),
+            (r#"a"b,c""#, &[r#"a"b"#, r#"c""#]),
+            (r#" "a,b""#, &[r#" "a"#, r#"b""#]),
+            ("\"a\tb\"", &["a\tb"]),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(
+                parse_access_token_list(input),
+                Ok(expected.iter().map(|t| t.to_string()).collect()),
+                "{input}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_parse_access_token_list_invalid() {
+        let cases = [
+            (r#"""#, LexerError::UnterminatedQuotedAccessToken(1)),
+            (r#""a,b"#, LexerError::UnterminatedQuotedAccessToken(1)),
+            (r#"a,"b\"#, LexerError::UnterminatedQuotedAccessToken(3)),
+            (r#""a"b"#, LexerError::UnexpectedCharacter('b', 4)),
+            (r#""a""b""#, LexerError::UnexpectedCharacter('"', 4)),
+            (r#""""#, LexerError::UnexpectedCharacter('"', 2)),
+            (r#""a\qb""#, LexerError::UnexpectedCharacter('q', 4)),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(parse_access_token_list(input), Err(expected), "{input}");
         }
     }
 
